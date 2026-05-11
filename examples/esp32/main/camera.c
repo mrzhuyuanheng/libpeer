@@ -18,7 +18,24 @@ extern SemaphoreHandle_t xSemaphore;
 extern int get_timestamp();
 static const char* TAG = "Camera";
 
-#if defined(CONFIG_ESP32S3_XIAO_SENSE)
+#if defined(CONFIG_ESP32_AI_THINKER_CAM)
+#define CAM_PIN_PWDN 32
+#define CAM_PIN_RESET -1
+#define CAM_PIN_XCLK 0
+#define CAM_PIN_SIOD 26
+#define CAM_PIN_SIOC 27
+#define CAM_PIN_D7 35
+#define CAM_PIN_D6 34
+#define CAM_PIN_D5 39
+#define CAM_PIN_D4 36
+#define CAM_PIN_D3 21
+#define CAM_PIN_D2 19
+#define CAM_PIN_D1 18
+#define CAM_PIN_D0 5
+#define CAM_PIN_VSYNC 25
+#define CAM_PIN_HREF 23
+#define CAM_PIN_PCLK 22
+#elif defined(CONFIG_ESP32S3_XIAO_SENSE)
 #define CAM_PIN_PWDN -1
 #define CAM_PIN_RESET -1
 #define CAM_PIN_XCLK 10
@@ -88,6 +105,20 @@ static const char* TAG = "Camera";
 #define CAM_PIN_PCLK 25
 #endif
 
+#if defined(CONFIG_ESP32_AI_THINKER_CAM)
+#define CAMERA_FRAME_SIZE FRAMESIZE_QVGA
+#define CAMERA_JPEG_QUALITY 15
+#define CAMERA_FB_COUNT 1
+#define CAMERA_TARGET_FPS 10
+#else
+#define CAMERA_FRAME_SIZE FRAMESIZE_VGA
+#define CAMERA_JPEG_QUALITY 10
+#define CAMERA_FB_COUNT 2
+#define CAMERA_TARGET_FPS 20
+#endif
+
+#define CAMERA_SEND_FAIL_LOG_INTERVAL 20
+
 static camera_config_t camera_config = {
 
     .ledc_timer = LEDC_TIMER_0,
@@ -110,9 +141,9 @@ static camera_config_t camera_config = {
     .pin_reset = CAM_PIN_RESET,
     .xclk_freq_hz = 20000000,
     .pixel_format = PIXFORMAT_JPEG,
-    .frame_size = FRAMESIZE_VGA,
-    .jpeg_quality = 10,
-    .fb_count = 2,
+    .frame_size = CAMERA_FRAME_SIZE,
+    .jpeg_quality = CAMERA_JPEG_QUALITY,
+    .fb_count = CAMERA_FB_COUNT,
     .grab_mode = CAMERA_GRAB_WHEN_EMPTY};
 
 esp_err_t camera_init() {
@@ -129,6 +160,7 @@ esp_err_t camera_init() {
 void camera_task(void* pvParameters) {
   static int fps = 0;
   static int64_t last_time;
+  static int send_failures = 0;
   int64_t curr_time;
 
   camera_fb_t* fb = NULL;
@@ -143,11 +175,16 @@ void camera_task(void* pvParameters) {
 
       if (!fb) {
         ESP_LOGE(TAG, "Camera capture failed");
+        vTaskDelay(pdMS_TO_TICKS(1000 / CAMERA_TARGET_FPS));
+        continue;
       }
 
       // ESP_LOGI(TAG, "Camera captured. size=%zu, timestamp=%llu", fb->len, fb->timestamp);
       if (xSemaphoreTake(xSemaphore, portMAX_DELAY)) {
-        peer_connection_datachannel_send(g_pc, (char*)fb->buf, fb->len);
+        int send_ret = peer_connection_datachannel_send(g_pc, (char*)fb->buf, fb->len);
+        if (send_ret < 0 && (++send_failures % CAMERA_SEND_FAIL_LOG_INTERVAL) == 1) {
+          ESP_LOGW(TAG, "DataChannel send congested, dropping JPEG frame. failures=%d, frame_size=%zu", send_failures, fb->len);
+        }
         xSemaphoreGive(xSemaphore);
       }
 
@@ -162,6 +199,6 @@ void camera_task(void* pvParameters) {
       esp_camera_fb_return(fb);
     }
 
-    vTaskDelay(pdMS_TO_TICKS(1000 / 20));
+    vTaskDelay(pdMS_TO_TICKS(1000 / CAMERA_TARGET_FPS));
   }
 }
